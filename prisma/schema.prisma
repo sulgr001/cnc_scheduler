@@ -1,0 +1,320 @@
+// This is your Prisma schema file
+// Learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USER & AUTH
+// ============================================================================
+
+model User {
+  id                String   @id @default(cuid())
+  email             String   @unique
+  passwordHash      String
+  name              String
+  phone             String?
+  role              String   @default("USER") // USER, EDITOR, ADMIN
+  active            Boolean  @default(true)
+  canEnterAnyCounts Boolean  @default(false)
+  phoneVerified     Boolean  @default(false)
+  smsEnabled        Boolean  @default(true)
+  emailNotifications Boolean @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  skills               UserSkill[]
+  operatorAssignments  OperatorAssignment[]
+  callOuts             CallOut[]
+  weekendSignups       WeekendSignup[]
+  auditLogs            AuditLog[]
+  createdAssignments   ScheduleAssignment[] @relation("CreatedBy")
+
+  @@map("users")
+}
+
+// ============================================================================
+// SKILLS & PROCESSES
+// ============================================================================
+
+model Process {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  userSkills      UserSkill[]
+  machineProcesses MachineProcess[]
+
+  @@map("processes")
+}
+
+model UserSkill {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String    // MACHINE, PROCESS
+  machineId String?
+  processId String?
+  createdAt DateTime  @default(now())
+
+  // Relations
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  machine Machine? @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  process Process? @relation(fields: [processId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type, machineId, processId])
+  @@map("user_skills")
+}
+
+// ============================================================================
+// MACHINES & GROUPS
+// ============================================================================
+
+model MachineGroup {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  flags       String?  // JSON string for future matching rules
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  machines Machine[]
+
+  @@map("machine_groups")
+}
+
+model Machine {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  groupId     String?
+  active      Boolean  @default(true)
+  flags       String?  // JSON string for future matching rules
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  group               MachineGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  userSkills          UserSkill[]
+  machineProcesses    MachineProcess[]
+  partMachines        PartMachine[]
+  scheduleAssignments ScheduleAssignment[]
+
+  @@map("machines")
+}
+
+model MachineProcess {
+  id        String  @id @default(cuid())
+  machineId String
+  processId String
+  required  Boolean @default(false) // If true, operator must have this process skill
+
+  // Relations
+  machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  process Process @relation(fields: [processId], references: [id], onDelete: Cascade)
+
+  @@unique([machineId, processId])
+  @@map("machine_processes")
+}
+
+// ============================================================================
+// PARTS
+// ============================================================================
+
+model Part {
+  id          String   @id @default(cuid())
+  partNumber  String   @unique
+  description String?
+  status      String   @default("IN_PRODUCTION") // IN_PRODUCTION, ON_HOLD, IN_PROCESS_DEVELOPMENT
+  priority    Int      @default(0) // Lower = higher priority
+  dueDate     DateTime?
+  customer    String?
+  notes       String?
+  flags       String?  // JSON string for future matching rules
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  partMachines        PartMachine[]
+  scheduleAssignments ScheduleAssignment[]
+
+  @@map("parts")
+}
+
+model PartMachine {
+  id        String @id @default(cuid())
+  partId    String
+  machineId String
+
+  // Relations
+  part    Part    @relation(fields: [partId], references: [id], onDelete: Cascade)
+  machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+
+  @@unique([partId, machineId])
+  @@map("part_machines")
+}
+
+// ============================================================================
+// SHIFTS
+// ============================================================================
+
+model ShiftTemplate {
+  id            String   @id @default(cuid())
+  name          String
+  startTime     String   // HH:MM format
+  endTime       String   // HH:MM format
+  daysOfWeek    String   // JSON array: [0,1,2,3,4] for Mon-Fri (0=Mon, 6=Sun)
+  isToolChange  Boolean  @default(false)
+  requiredPeople Int     @default(1) // Minimum operators needed (2 for tool change)
+  active        Boolean  @default(true)
+  effectiveFrom DateTime @default(now())
+  effectiveTo   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  shiftInstances ShiftInstance[]
+
+  @@map("shift_templates")
+}
+
+model ShiftInstance {
+  id            String   @id @default(cuid())
+  templateId    String
+  date          DateTime // Date only (time portion ignored)
+  startTime     String   // Snapshot of template's start time at creation
+  endTime       String   // Snapshot of template's end time at creation
+  isToolChange  Boolean  @default(false)
+  requiredPeople Int     @default(1)
+  locked        Boolean  @default(false) // True once the shift has passed
+  createdAt     DateTime @default(now())
+
+  // Relations
+  template            ShiftTemplate        @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  scheduleAssignments ScheduleAssignment[]
+
+  @@unique([templateId, date])
+  @@map("shift_instances")
+}
+
+// ============================================================================
+// SCHEDULE
+// ============================================================================
+
+model ScheduleAssignment {
+  id              String   @id @default(cuid())
+  machineId       String
+  shiftInstanceId String
+  partId          String?  // Nullable for tool change shifts
+  notes           String?
+  status          String   @default("SCHEDULED") // SCHEDULED, BLOCKED, SETUP, MAINTENANCE, COMPLETED
+  completedQty    Int      @default(0)
+  scrappedQty     Int      @default(0)
+  createdById     String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  machine             Machine              @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  shiftInstance       ShiftInstance        @relation(fields: [shiftInstanceId], references: [id], onDelete: Cascade)
+  part                Part?                @relation(fields: [partId], references: [id], onDelete: SetNull)
+  createdBy           User                 @relation("CreatedBy", fields: [createdById], references: [id])
+  operatorAssignments OperatorAssignment[]
+
+  @@unique([machineId, shiftInstanceId])
+  @@map("schedule_assignments")
+}
+
+model OperatorAssignment {
+  id                   String   @id @default(cuid())
+  scheduleAssignmentId String
+  userId               String
+  priorityRank         Int?     // Calculated: operator's priority among concurrent assignments
+  createdAt            DateTime @default(now())
+
+  // Relations
+  scheduleAssignment ScheduleAssignment @relation(fields: [scheduleAssignmentId], references: [id], onDelete: Cascade)
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleAssignmentId, userId])
+  @@map("operator_assignments")
+}
+
+// ============================================================================
+// CALL-OUTS & WEEKEND SIGNUP
+// ============================================================================
+
+model CallOut {
+  id          String    @id @default(cuid())
+  userId      String
+  date        DateTime
+  type        String    // LATE, NOT_COMING
+  reason      String?
+  smsBody     String?
+  notifiedAt  DateTime? // When admins were notified
+  processedAt DateTime? // When assignments were updated
+  createdAt   DateTime  @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("call_outs")
+}
+
+model WeekendSignup {
+  id           String   @id @default(cuid())
+  userId       String
+  weekOf       DateTime // Monday of the target week
+  shiftType    String   // TOOL_CHANGE_SAT_AM, TOOL_CHANGE_SAT_PM, TOOL_CHANGE_SUN_AM, TOOL_CHANGE_SUN_PM, REGULAR_SAT, REGULAR_SUN
+  status       String   @default("PENDING") // PENDING, CONFIRMED, DECLINED
+  createdAt    DateTime @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekOf, shiftType])
+  @@map("weekend_signups")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String
+  action     String   // CREATE, UPDATE, DELETE
+  entityType String   // ScheduleAssignment, Part, User, etc.
+  entityId   String
+  changes    String   // JSON: { before: {...}, after: {...} }
+  timestamp  DateTime @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([entityType, entityId])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// SYSTEM SETTINGS
+// ============================================================================
+
+model SystemSetting {
+  id    String @id @default(cuid())
+  key   String @unique
+  value String // JSON value
+
+  @@map("system_settings")
+}
