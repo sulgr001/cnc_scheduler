@@ -6,7 +6,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -36,6 +36,7 @@ model User {
   weekendSignups       WeekendSignup[]
   auditLogs            AuditLog[]
   createdAssignments   ScheduleAssignment[] @relation("CreatedBy")
+  scheduleGroupsCreated ScheduleGroup[]     @relation("ScheduleGroupCreatedBy")
 
   @@map("users")
 }
@@ -109,6 +110,7 @@ model Machine {
   machineProcesses    MachineProcess[]
   partMachines        PartMachine[]
   scheduleAssignments ScheduleAssignment[]
+  scheduleGroups      ScheduleGroup[]
 
   @@map("machines")
 }
@@ -132,21 +134,26 @@ model MachineProcess {
 // ============================================================================
 
 model Part {
-  id          String   @id @default(cuid())
-  partNumber  String   @unique
-  description String?
-  status      String   @default("IN_PRODUCTION") // IN_PRODUCTION, ON_HOLD, IN_PROCESS_DEVELOPMENT
-  priority    Int      @default(0) // Lower = higher priority
-  dueDate     DateTime?
-  customer    String?
-  notes       String?
-  flags       String?  // JSON string for future matching rules
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  partNumber          String   @unique
+  description         String?
+  status              String   @default("IN_PRODUCTION") // IN_PRODUCTION, ON_HOLD, IN_PROCESS_DEVELOPMENT
+  priority            Int      @default(0) // Lower = higher priority
+  dueDate             DateTime?
+  customer            String?
+  notes               String?
+  flags               String?  // JSON string for future matching rules
+  cycleTimeMinutes    Float?   // Cycle time in minutes per part
+  hoursToProveout     Float?   // Hours for proveout setup
+  hoursToTeardown     Float?   // Hours for teardown
+  targetEfficiency    Float?   @default(0.85) // 0-1.0 (85% default)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   // Relations
   partMachines        PartMachine[]
   scheduleAssignments ScheduleAssignment[]
+  scheduleGroups      ScheduleGroup[]
 
   @@map("parts")
 }
@@ -220,6 +227,9 @@ model ScheduleAssignment {
   status          String   @default("SCHEDULED") // SCHEDULED, BLOCKED, SETUP, MAINTENANCE, COMPLETED
   completedQty    Int      @default(0)
   scrappedQty     Int      @default(0)
+  scheduleGroupId String?  // Links multi-slot assignments
+  slotType        String?  @default("PRODUCTION") // PROVEOUT, PRODUCTION, TEARDOWN
+  goalQty         Int?     // Calculated goal for this shift
   createdById     String
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -230,6 +240,7 @@ model ScheduleAssignment {
   part                Part?                @relation(fields: [partId], references: [id], onDelete: SetNull)
   createdBy           User                 @relation("CreatedBy", fields: [createdById], references: [id])
   operatorAssignments OperatorAssignment[]
+  scheduleGroup       ScheduleGroup?       @relation(fields: [scheduleGroupId], references: [id], onDelete: SetNull)
 
   @@unique([machineId, shiftInstanceId])
   @@map("schedule_assignments")
@@ -248,6 +259,23 @@ model OperatorAssignment {
 
   @@unique([scheduleAssignmentId, userId])
   @@map("operator_assignments")
+}
+
+model ScheduleGroup {
+  id              String   @id @default(cuid())
+  partId          String
+  machineId       String
+  totalTargetQty  Int
+  createdById     String
+  createdAt       DateTime @default(now())
+
+  // Relations
+  part            Part     @relation(fields: [partId], references: [id])
+  machine         Machine  @relation(fields: [machineId], references: [id])
+  createdBy       User     @relation("ScheduleGroupCreatedBy", fields: [createdById], references: [id])
+  assignments     ScheduleAssignment[]
+
+  @@map("schedule_groups")
 }
 
 // ============================================================================
